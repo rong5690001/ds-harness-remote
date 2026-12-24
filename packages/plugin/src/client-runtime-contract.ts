@@ -24,6 +24,7 @@ export interface ConnectedRemote {
 export interface RemoteHostFeatures {
   dshWebService?: boolean
   memberRelayUpload?: boolean
+  workspaceUpload?: boolean
   binaryUpload?: boolean
   binaryWorkspaceDownload?: boolean
   largeWorkspaceDownloadChunks?: boolean
@@ -45,7 +46,6 @@ export interface RemoteHostFeatures {
   acpOpencodeArchive?: boolean
   acpSessionTools?: boolean
   acpHistoryPage?: boolean
-  remoteCompaction?: boolean
   workspaceTypes?: readonly RemoteWorkspaceTypeDescription[]
   pluginRoute: boolean
 }
@@ -101,7 +101,6 @@ export interface RemoteWorkspaceView {
 }
 
 export interface RemoteWorkspaceSelection {
-  exact?: boolean
   targetDeviceId: string
   workspaceId: string
   backend?: string

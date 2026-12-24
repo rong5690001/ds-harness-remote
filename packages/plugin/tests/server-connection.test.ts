@@ -294,6 +294,69 @@ describe('HostServerConnection', () => {
     } })))
   })
 
+  it('scopes ICE prefetch to an accepted WebRTC tunnel and handles the HTTP/WS race', async () => {
+    await runScenarios(['fast', 'legacy', 'prefetch', 'pending', 'forbidden', 'cancel', 'relay'].map(row => ({ name: row, run: async () => {
+      vi.useFakeTimers()
+      const hostKeys = generateKeyPair(new Uint8Array(32).fill(51))
+      const clientKeys = generateKeyPair(new Uint8Array(32).fill(52))
+      const peer = { deviceId: 'client-1', name: 'Client', platform: 'linux', publicKey: clientKeys.publicKey,
+        fingerprint: 'CLIENT', membershipId: 'member', trustedAt: 1 }
+      const socket = new FakeWebSocket()
+      const pc = { connectionState: 'new', iceConnectionState: 'new', iceGatheringState: 'new',
+        setRemoteDescription: async () => {}, createAnswer: async () => ({ type: 'answer', sdp: 'answer' }),
+        setLocalDescription: async () => {}, getStats: async () => [], close: vi.fn() }
+      const turnCredentials = vi.fn(async (_id: string, _gateway: string, signal: AbortSignal) => {
+        if (row === 'pending' && turnCredentials.mock.calls.length === 1) {
+          throw new ServerApiError('CONNECTION_NOT_FOUND', 'pending', false, 404)
+        }
+        if (row === 'forbidden') throw new ServerApiError('AUTH_INVALID', 'forbidden', false, 403)
+        if (row === 'cancel') await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve()))
+        return []
+      })
+      const server = new HostServerConnection({ ...config(), forceRelay: false },
+        { schemaVersion: 1, deviceId: 'host-1', name: 'Host', fingerprint: 'HOST', ...hostKeys },
+        { trustedPeer: () => peer } as unknown as IdentityStore,
+        { baseUrl: 'https://remote.test', forgetHostGateway: async () => {}, discoverHostGateway: async () => undefined, authenticate: async () => ({ accessToken: 'test-token' }),
+          deviceFor: async () => ({ ...peer, role: 'client', identityKey: clientKeys.publicKey }),
+          turnCredentials,
+        } as unknown as HostServerApi,
+        { close: async () => {} } as unknown as ConnectionController, logger(), () => socket,
+        async () => ({ create: () => pc }) as unknown as RtcPeerConnectionFactory)
+      try {
+        server.start()
+        await vi.advanceTimersByTimeAsync(0)
+        socket.open()
+        socket.receive(createControlFrame('hello.ack', { ...helloAck('control-1'),
+          capabilities: [...(row === 'fast' ? ['transport.lan', 'transport.lan.fast.v1'] : []),
+            'transport.p2p', 'transport.turn', 'transport.relay', ...(row === 'legacy' ? [] : ['transport.ice.prefetch.v1'])],
+        }))
+        socket.receive(createControlFrame('connect.incoming', { connectionId: 'connection-1',
+          clientDeviceId: 'client-1', clientIdentityKey: clientKeys.publicKey,
+          ...(row === 'fast' && { fastLan: true }),
+          authorization: 'account', preferredTransports: row === 'fast' ? ['lan', 'relay'] : row === 'relay' ? ['relay'] : ['p2p', 'turn', 'relay'],
+        }))
+        await vi.advanceTimersByTimeAsync(0)
+        expect(socket.sent.map(frame => JSON.parse(frame).type)).toContain('connect.accepted')
+        expect(turnCredentials).toHaveBeenCalledTimes(row === 'fast' || row === 'legacy' || row === 'relay' ? 0 : 1)
+        if (row === 'relay') return
+        if (row === 'cancel') {
+          socket.receive(createControlFrame('transport.selected', { connectionId: 'connection-1', targetDeviceId: 'host-1', transport: 'relay' }))
+          await vi.advanceTimersByTimeAsync(0)
+          expect(turnCredentials.mock.calls[0][2].aborted).toBe(true)
+          return
+        }
+        const offer = createControlFrame('signal.offer', { connectionId: 'connection-1', targetDeviceId: 'host-1', sdp: 'offer' })
+        socket.receive(offer)
+        socket.receive(offer)
+        await vi.advanceTimersByTimeAsync(0)
+        expect(turnCredentials).toHaveBeenCalledTimes(row === 'fast' ? 0 : row === 'pending' ? 2 : 1)
+        expect(socket.sent.filter(frame => JSON.parse(frame).type === 'signal.answer')).toHaveLength(1)
+      } finally {
+        try { await server.stop() } finally { vi.useRealTimers() }
+      }
+    } })))
+  })
+
   it('drops only the timed-out tunnel on late WebRTC transport.selected while still rejecting unoffered WebRTC', async () => {
     await runScenarios([
       { name: 'late WebRTC after responder fallback', sendOffer: true },
@@ -3688,6 +3751,13 @@ exports.RTCPeerConnection = FakeNativePeerConnection
 }, 25_000)
 
 it('prioritizes interactive responses over queued large responses and reports secure channel closure instead of Control lease expired', async () => {
+  await runScenarios((['Relay', 'P2P'] as const).map(mode => ({
+    name: mode,
+    run: () => verifyResponsePriority(mode),
+  })))
+})
+
+async function verifyResponsePriority(mode: 'Relay' | 'P2P') {
   const hostKeys = generateKeyPair(new Uint8Array(32).fill(87))
   const clientKeys = generateKeyPair(new Uint8Array(32).fill(88))
   const initiator = new NoiseIkSession({
@@ -3728,9 +3798,9 @@ it('prioritizes interactive responses over queued large responses and reports se
         trustedAt: 1,
         membershipId: 'mem-prio',
       },
-      preferredTransports: ['relay'],
+      preferredTransports: [mode === 'Relay' ? 'relay' : 'p2p'],
       noise: responder,
-      transport: 'relay',
+      transport: mode === 'Relay' ? 'relay' : 'p2p',
       lease,
     } as never,
     async ciphertext => {
@@ -3755,7 +3825,7 @@ it('prioritizes interactive responses over queued large responses and reports se
     async () => {
       lease.stop()
     },
-    'Relay',
+    mode,
   )
 
   try {
@@ -3795,7 +3865,7 @@ it('prioritizes interactive responses over queued large responses and reports se
     initiator.destroy()
     await channel.close().catch(() => undefined)
   }
-})
+}
 
 it('paces bursts of 4 concurrent large session/list responses over HostServerConnection Relay without leaking timers', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date', 'performance'] })
@@ -3899,7 +3969,14 @@ it('paces bursts of 4 concurrent large session/list responses over HostServerCon
     await vi.advanceTimersByTimeAsync(0)
     const initialBytes = data.sent.slice(1).reduce((sum, raw) => sum + Buffer.byteLength(raw, 'utf8'), 0)
     expect(initialBytes).toBeGreaterThan(0)
-    expect(initialBytes).toBeLessThanOrEqual(384 * 1024)
+    expect(initialBytes).toBeLessThanOrEqual(256 * 1024)
+
+    // Tokens refill while the socket is slow. The next full frame still has to fit.
+    const socket = Object.assign(data, { bufferedAmount: 240 * 1024 })
+    const before = data.sent.length
+    await vi.advanceTimersByTimeAsync(250)
+    expect(data.sent).toHaveLength(before)
+    socket.bufferedAmount = 0
 
     await vi.advanceTimersByTimeAsync(5_000)
     await Promise.all(sends)
