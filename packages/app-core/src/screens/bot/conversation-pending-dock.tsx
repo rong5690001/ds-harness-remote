@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import { Pressable, ScrollView, Text, View } from 'react-native'
-import { MessageCircle, Users } from 'lucide-react-native'
+import { ChevronDown, ChevronUp, MessageCircle, Users } from 'lucide-react-native'
 import { strings as s } from '../../locales/i18n'
 import {
   objects,
@@ -227,6 +228,7 @@ export function BotConversationStatusStrips({
   const { colors } = useTheme()
   const roomDelegations = room === undefined ? [] : objects(state.work.delegations?.[room.id])
   const sideChatCount = bot !== undefined ? objects(state.sideChats?.[bot.id]).length : 0
+  const [delegationsExpanded, setDelegationsExpanded] = useState(false)
 
   return (
     <>
@@ -257,21 +259,38 @@ export function BotConversationStatusStrips({
         </View>
       )}
       {room !== undefined && roomDelegations.length > 0 && (
-        <View style={{ paddingHorizontal: 14, paddingBottom: 4, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-          <Users size={13} color={colors.muted} />
-          <Text style={styles.muted}>{s.bots.delegations}</Text>
-          {roomDelegations.map((entry, index) => {
-            const botId = text(entry.botId)
-            const name = state.bots.find(item => item.id === botId)?.name || botId || s.bots.title
-            return (
-              <View
-                key={text(entry.id) || `${botId}:${index}`}
-                style={styles.pillCompact}
-              >
-                <Text style={styles.muted}>{name} · {delegationStatusLabel(text(entry.status))}</Text>
-              </View>
-            )
-          })}
+        <View style={{ paddingHorizontal: 14, paddingBottom: 4 }}>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={`${s.bots.delegations} · ${roomDelegations.length}`}
+            accessibilityState={{ expanded: delegationsExpanded }}
+            hitSlop={8}
+            onPress={() => setDelegationsExpanded(value => !value)}
+            style={({ pressed }) => [styles.pill, { alignSelf: 'flex-start' }, pressed && styles.pillPressed]}
+          >
+            <Users size={13} color={colors.muted} />
+            <Text style={styles.muted}>{s.bots.delegations}</Text>
+            <Text style={styles.pillText}>{roomDelegations.length}</Text>
+            {delegationsExpanded
+              ? <ChevronUp size={14} color={colors.muted} />
+              : <ChevronDown size={14} color={colors.muted} />}
+          </Pressable>
+          {delegationsExpanded && (
+            <View style={{ marginTop: 6, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+              {roomDelegations.map((entry, index) => {
+                const botId = text(entry.botId)
+                const name = state.bots.find(item => item.id === botId)?.name || botId || s.bots.title
+                return (
+                  <View
+                    key={text(entry.id) || `${botId}:${index}`}
+                    style={styles.pillCompact}
+                  >
+                    <Text style={styles.muted}>{name} · {delegationStatusLabel(text(entry.status))}</Text>
+                  </View>
+                )
+              })}
+            </View>
+          )}
         </View>
       )}
       {bot === undefined && queueItems.length > 0 && (
