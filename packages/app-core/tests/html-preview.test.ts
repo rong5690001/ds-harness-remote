@@ -1,5 +1,8 @@
+import { parse, serialize } from 'parse5'
 import { describe, expect, it } from 'vitest'
 import {
+  htmlSourceChunks,
+  tryHtmlPreview,
   allowsHtmlPreviewNavigation,
   HTML_PREVIEW_CSP,
   isHtmlPreviewPath,
@@ -41,6 +44,8 @@ describe('HTML static preview', () => {
     const document = prepareHtmlPreviewDocument(source)
     expect(document.startsWith('<!doctype html><html><head><meta http-equiv="Content-Security-Policy"')).toBe(true)
     expect(document).toContain("frame-src about:")
+    expect(document.slice(0, document.indexOf('<iframe'))).toContain("font-src 'none'")
+    expect(HTML_PREVIEW_CSP).toContain("font-src 'none'")
     expect(document).toContain('sandbox=""')
     const inner = innerDocument(document)
     expect(inner.startsWith('<!doctype html><meta http-equiv="Content-Security-Policy"')).toBe(true)
@@ -81,14 +86,39 @@ describe('HTML static preview', () => {
     expect(inner).not.toContain('download=')
     expect(inner).toContain('<a class="btn">link</a>')
     expect(inner).toContain('<area>')
-    expect(inner).toContain('<a />')
+    expect(inner).toContain('<svg><a></a></svg>')
     expect(inner).toContain('<section>ready</section>')
+  })
+
+  it.each([
+    '<a href=https://example.com x=a">link</a>',
+    '<a href="https://example.com" download x=a">download</a>',
+    "<area/href=/map x=a'>",
+    '<svg><a xlink:href="/map" x=a"><text>link</text></a></svg>',
+    '<meta http-equiv=refresh content=0;url=/go x=a">',
+    '<link rel=preconnect href=https://example.com x=a">',
+    '<a/href=/go ping=/track download>link</a>',
+    '<svg><a><set attributeName="href" to="/go"/></a></svg>',
+  ])('removes navigation before the WebView parses %s', source => {
+    const inner = innerDocument(prepareHtmlPreviewDocument(source))
+    const reparsed = serialize(parse(inner, { scriptingEnabled: false }))
+    expect(reparsed).not.toMatch(/(?:href|ping|download)=|<link\b|http-equiv="refresh"|<set\b/i)
   })
 
   it('escapes the srcdoc attribute so source quotes cannot escape the sandboxed frame', () => {
     const document = prepareHtmlPreviewDocument('<p title="quoted">x & y</p>')
     expect(document).toContain('&quot;quoted&quot;')
-    expect(document).toContain('x &amp; y')
-    expect(innerDocument(document)).toContain('<p title="quoted">x & y</p>')
+    expect(document).toContain('x &amp;amp; y')
+    expect(innerDocument(document)).toContain('<p title="quoted">x &amp; y</p>')
   })
+})
+
+it('bounds HTML parsing by UTF-8 bytes and markup density while preserving complete source', () => {
+  expect(tryHtmlPreview('a'.repeat(256 * 1024))).toBeDefined()
+  expect(tryHtmlPreview('界'.repeat(90_000))).toBeUndefined()
+  expect(tryHtmlPreview('<br>'.repeat(4097))).toBeUndefined()
+  const source = 'a'.repeat(4095) + '😀' + 'b'.repeat(4093) + '\r\n' + '界'.repeat(90_000)
+  const chunks = htmlSourceChunks(source)
+  expect(chunks.join('')).toBe(source)
+  expect(chunks.every(chunk => chunk.length <= 4096 && !/[\uD800-\uDBFF\r]$/u.test(chunk))).toBe(true)
 })

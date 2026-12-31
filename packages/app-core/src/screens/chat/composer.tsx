@@ -6,6 +6,7 @@ import { useInputFocus } from '../../ui/themed-text-input'
 import { strings } from '../../locales/i18n'
 import type { RemoteSession } from '../../types'
 import { useComposerDraftMirror } from './composer-input-mirror'
+import { useComposerTextOffset } from './composer-text-offset'
 import { ComposerQuoteList } from './composer-quote-list'
 import { MentionPopover, splitDraftSegments, type MentionGroup } from '../../ui/mention-popover'
 import { useTheme } from '../../ui/theme-context'
@@ -89,6 +90,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
   const focus = useInputFocus({ cursorColor: colors.accent })
   const styles = useThemedStyles(createStyles)
   const { composerInputRef, mentionType, mentionGroups, selection, closeMention, onChangeText, onSelectionChange } = input
+  const firstMentionItem = mentionGroups.find(group => group.items.length > 0)?.items[0]
   // Display mirror: the store round-trip can commit a frame late, and on
   // Android a late commit flashes the pre-edit text back into the field.
   const { localDraft, localDraftRef, report } = useComposerDraftMirror(draft, onChangeText)
@@ -100,7 +102,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
   const inputChildren = useMemo(
     () => (hasTokens
       ? (
-        <Text style={{ fontSize: 16, lineHeight: 22 }}>
+        <Text>
           {draftSegments.map((segment, index) => (
             <Text key={index} style={segment.token ? styles.draftReference : styles.draftText}>{segment.text}</Text>
           ))}
@@ -129,6 +131,8 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
     stopping,
     dual: Boolean(dual),
     busyActions,
+    mentionOpen: mentionType !== null && firstMentionItem !== undefined,
+    onMentionEnter: () => firstMentionItem?.onPress(),
     onSubmit,
   })
   hardwareEnterActionRef.current = {
@@ -138,6 +142,8 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
     stopping,
     dual: Boolean(dual),
     busyActions,
+    mentionOpen: mentionType !== null && firstMentionItem !== undefined,
+    onMentionEnter: () => firstMentionItem?.onPress(),
     onSubmit,
   }
   const hardwareEnter = useHardwareEnterSend({
@@ -151,8 +157,13 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
         sending: state.sending,
         stopping: state.stopping,
         busyActionsActive: state.dual,
+        mentionOpen: state.mentionOpen,
       })
       if (action === 'ignore') return
+      if (action === 'mention') {
+        state.onMentionEnter()
+        return
+      }
       if (action === 'busy-preferred' && state.busyActions) {
         void state.busyActions.submit(state.busyActions.preferred)
         return
@@ -161,6 +172,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
     },
   })
   const isStacked = dual || hasQuotes || localDraft.includes('\n') || (localDraft.length > 0 && wrapsInline)
+  const textOffset = useComposerTextOffset(localInputRef, isStacked ? '' : localDraft || resolvedPlaceholder, contentHeight)
   const showExpand = isStacked && onOpenExpand !== undefined && shouldShowExpandCorner({
     draft: localDraft,
     contentHeight: effectiveContentHeight,
@@ -216,7 +228,7 @@ export function ChatComposer({ backend, draft, quotes, onRemoveQuote, headerSlot
               style={[
                 styles.composerInput,
                 isStacked && styles.composerInputStacked,
-                localDraft.length === 0 && styles.composerInputEmpty,
+                textOffset !== 0 && { transform: [{ translateY: textOffset }] },
                 compactComposer && { maxHeight: composerInputMaxHeight },
               ]}
               value={!hasTokens ? localDraft : undefined}

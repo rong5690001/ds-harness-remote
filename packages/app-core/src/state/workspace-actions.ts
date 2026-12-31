@@ -1,6 +1,6 @@
 import { triggerSelectionHaptic } from '../ui/haptics'
 import { friendlyError } from '../lib/errors'
-import { catalogMutationVersion, invalidateCatalogMetadata, mergeBackendPinnedSessionIds } from '../lib/session-backend'
+import { beginCatalogRefresh, catalogMutationVersion, invalidateCatalogMetadata, mergeBackendPinnedSessionIds } from '../lib/session-backend'
 import {
   filterVisibleAcpCatalog,
   isAcpManagedBackend,
@@ -115,7 +115,7 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
       }
       const scope = captureConnection()
       const refresh = ++refreshGeneration
-      const metadataVersion = catalogMutationVersion(connection, backend)
+      const metadataVersion = beginCatalogRefresh(connection, backend)
       const mutation = mutationGeneration
       // Cold start restores the last Codex thread concurrently with the drawer
       // refresh. Starting or finishing that read must not discard the catalog.
@@ -126,6 +126,7 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
       const busyAction = blockingAction()
       const current = () => scope.current() && refresh === refreshGeneration
         && mutation === mutationGeneration && blockingAction() === busyAction
+        && (backend !== 'opencode' || metadataVersion === catalogMutationVersion(connection, backend))
       set({ workspaceCatalog: { backend, loading: true } })
       try {
         await connection.refreshBackends()
@@ -151,7 +152,15 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
               const latest = previous.get(item.sessionId)
               const incoming = latest?.title && latest.title !== titles.get(item.sessionId)
                 ? { ...item, title: latest.title } : item
-              return mergeCodexTitle(incoming, latest)
+              // thread/list omits goals. Only a goal read/frame can replace or
+              // explicitly clear the confirmed in-memory projection.
+              const goal = latest?.projections?.values?.goal
+              const merged = incoming.projections?.values?.goal === undefined && goal !== undefined
+                ? { ...incoming, projections: {
+                  ...incoming.projections,
+                  values: { ...incoming.projections?.values, goal },
+                } } : incoming
+              return mergeCodexTitle(merged, latest)
             })
             const current = get().selectedSession
             if (current?.backend === 'codex' && get().codexReadySessionId === current.sessionId) {
@@ -214,6 +223,7 @@ export function createWorkspaceActions({ set, get, connection, getConnectionGene
             antigravityAvailable: connection.hasAntigravity(),
             piAvailable: connection.hasPi(),
             opencodeAvailable: connection.hasOpencode(),
+            opencodeArchiveSupported: connection.hasOpencodeArchive?.() ?? false,
             claudeAvailable: connection.hasClaude(),
             hermesAvailable: connection.hasHermes(),
             kimiAvailable: connection.hasKimi(),
