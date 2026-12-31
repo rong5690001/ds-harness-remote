@@ -379,6 +379,14 @@ function withRemoteForegroundService(config) {
       } })
     }
     application.service = services
+    const receivers = application.receiver ?? []
+    if (!receivers.some(item => item.$?.['android:name'] === `.${'RemoteWatchdogReceiver'}`)) {
+      receivers.push({ $: {
+        'android:name': '.RemoteWatchdogReceiver',
+        'android:exported': 'false',
+      } })
+    }
+    application.receiver = receivers
 
     // Native text selection toolbar action: 询问智能体 (android.intent.action.PROCESS_TEXT)
     application['activity-alias'] ??= []

@@ -126,6 +126,8 @@ export class AndroidRemoteRuntime {
   getInitialNetworkDetails() { return this.client.getInitialNetworkDetails?.() }
   getNetworkDetails() { return this.client.getNetworkDetails() }
   checkHealth(timeoutMs?: number, options?: Parameters<AndroidRemoteConnection['checkHealth']>[1]) { return this.client.checkHealth(timeoutMs, options) }
+  setBackground(background: boolean): void { this.client.setBackground(background) }
+  probeAfterNetworkChange(): Promise<boolean> { return this.client.probeAfterNetworkChange() }
 
   async close(options: { preserveRecovery?: boolean } = {}): Promise<void> {
     const generation = ++this.generation

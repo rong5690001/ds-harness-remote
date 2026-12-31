@@ -57,7 +57,7 @@ export class ForegroundConnectionRecovery {
   private networkAvailable = true
   private hostId?: string
   private armed = false
-  private quickRelayUsed = false
+  private shortcutUsed = false
   private attempts = 0
   private lastMode = 'Disconnected'
   private timer?: ReturnType<typeof setTimeout>
@@ -67,7 +67,7 @@ export class ForegroundConnectionRecovery {
 
   constructor(
     private readonly read: () => RecoveryState,
-    private readonly reconnect: (options: { forceRelay?: boolean }) => Promise<boolean>,
+    private readonly reconnect: (options: { forceRelay?: boolean; quickFallback?: boolean }) => Promise<boolean>,
     private readonly onExhausted: () => void = () => undefined,
   ) {}
 
@@ -129,7 +129,7 @@ export class ForegroundConnectionRecovery {
       this.backgroundAttempts = 0
       this.backgroundStartedAt = undefined
       this.armed = false
-      this.quickRelayUsed = false
+      this.shortcutUsed = false
       this.attempts = 0
       this.exhausted = false
       reset = true
@@ -137,11 +137,11 @@ export class ForegroundConnectionRecovery {
     if (state.reauthRequired) return
     // A session read can initiate the shortcut outside this retry loop. A
     // foreground wake resets timing, but must not spend the shortcut twice.
-    if (state.connection.quickRelay) this.quickRelayUsed = true
+    if (state.connection.quickRelay) this.shortcutUsed = true
     if (state.connection.phase === 'connected') {
       this.connectedSince ??= Date.now()
       this.armed = true
-      this.quickRelayUsed = false
+      this.shortcutUsed = false
       // A new carrier owns its own service release, even if a low-frequency
       // probe succeeded after exhaustion. Keep the actual counters intact.
       this.exhausted = false
@@ -259,15 +259,25 @@ export class ForegroundConnectionRecovery {
       }
       if (this.background) this.backgroundAttempts += 1
       this.attempts += 1
-      // After one shortcut allow the full route table, including on the
-      // low-frequency probes. A control fault is not proof of RTC failure.
-      const forceRelay = current.transportPreference === 'auto' && this.attempts === 1 && !this.quickRelayUsed
-        && (!this.armed || (!current.connection.errorCode && this.lastMode !== 'Relay'))
-      if (forceRelay) this.quickRelayUsed = true
+      const hostOffline = current.connection.errorCode === 'HOST_OFFLINE'
+        || current.connection.errorCode === 'DEVICE_OFFLINE'
+      // An armed host that lost a WebRTC-class path retries that path with a
+      // short RTC budget, then falls back to Relay. A cold dial or an explicit
+      // quick-Relay request keeps the immediate Relay shortcut. After one
+      // shortcut allow the full route table, including on the low-frequency probes.
+      const quickFallback = current.transportPreference === 'auto' && this.attempts === 1 && !this.shortcutUsed
+        && this.armed && !hostOffline
+        && ['P2P', 'LAN', 'TURN'].includes(this.lastMode)
+      const forceRelay = current.transportPreference === 'auto' && this.attempts === 1 && !this.shortcutUsed
+        && !this.armed
+      if (quickFallback || forceRelay) this.shortcutUsed = true
       const probing = this.exhausted
       this.inFlight = true
-      connectionLog('recovery', { phase: 'starting', background: this.background, attempt, lateMs: Math.max(0, now - dueAt), forceRelay })
-      void this.reconnect({ ...(forceRelay ? { forceRelay: true } : {}) })
+      connectionLog('recovery', { phase: 'starting', background: this.background, attempt, lateMs: Math.max(0, now - dueAt), forceRelay, quickFallback })
+      void this.reconnect({
+        ...(forceRelay ? { forceRelay: true } : {}),
+        ...(quickFallback ? { quickFallback: true } : {}),
+      })
         .catch(() => false)
         .finally(() => {
           this.inFlight = false

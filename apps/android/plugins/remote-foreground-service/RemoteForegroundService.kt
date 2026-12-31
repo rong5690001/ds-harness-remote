@@ -3,6 +3,7 @@ package io.github.liguobao.dshremote
 import android.Manifest
 import android.content.pm.PackageManager
 import android.annotation.SuppressLint
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -23,6 +24,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.ResultReceiver
+import android.os.SystemClock
 import android.os.Bundle
 import android.util.Log
 import android.view.View
@@ -61,6 +63,7 @@ data class LiveTaskData(
 class RemoteForegroundService : Service() {
   private var wakeLock: PowerManager.WakeLock? = null
   private var wifiLock: WifiManager.WifiLock? = null
+  private var watchdogAlarm: PendingIntent? = null
   private var taskId: Int? = null
   private var taskContext: ReactContext? = null
   private var lifetimeId: String? = null
@@ -159,10 +162,12 @@ class RemoteForegroundService : Service() {
         putString("lifetimeId", lifetimeId)
       }, 0, true),
     )
+    scheduleWatchdog()
   }
 
   private fun releaseRuntime() {
     if (running === this) running = null
+    cancelWatchdog()
     val context = taskContext
     val id = taskId
     taskContext = null
@@ -190,6 +195,43 @@ class RemoteForegroundService : Service() {
     val waiters = stopWaiters.toList()
     stopWaiters.clear()
     for (promise in waiters) promise.resolve(null)
+  }
+
+  private fun scheduleWatchdog() {
+    if (taskId == null) return
+    try {
+      val manager = getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+      val intent = Intent(this, RemoteWatchdogReceiver::class.java).setAction(ACTION_WATCHDOG)
+      val pending = PendingIntent.getBroadcast(
+        this, WATCHDOG_REQUEST_CODE, intent,
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+      )
+      watchdogAlarm = pending
+      val triggerAt = SystemClock.elapsedRealtime() + WATCHDOG_INTERVAL_MS
+      // An inexact while-idle alarm needs no exact-alarm access. The wake-up
+      // only gives overdue JS recovery timers another chance to run; it does
+      // not replace the bounded retry owner or change the retry budget.
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+        manager.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending)
+      } else {
+        manager.set(AlarmManager.ELAPSED_REALTIME_WAKEUP, triggerAt, pending)
+      }
+    } catch (e: Exception) {
+      Log.w("RemoteForegroundService", "Could not schedule watchdog: ${e.message}")
+    }
+  }
+
+  private fun cancelWatchdog() {
+    val pending = watchdogAlarm ?: return
+    watchdogAlarm = null
+    try {
+      (getSystemService(Context.ALARM_SERVICE) as? AlarmManager)?.cancel(pending)
+    } catch (_: Exception) {
+    }
+    try {
+      pending.cancel()
+    } catch (_: Exception) {
+    }
   }
 
   override fun onDestroy() {
@@ -484,6 +526,9 @@ class RemoteForegroundService : Service() {
 
   companion object {
     private const val ACTION_START = "io.github.liguobao.dshremote.action.START"
+    const val ACTION_WATCHDOG = "io.github.liguobao.dshremote.action.WATCHDOG"
+    private const val WATCHDOG_REQUEST_CODE = 7403
+    private const val WATCHDOG_INTERVAL_MS = 60_000L
     private const val EXTRA_RESULT = "result"
     private const val CHANNEL_ID = "remote_connection"
     private const val LIVE_CHANNEL_ID = "live_tasks"
@@ -844,6 +889,11 @@ class RemoteForegroundService : Service() {
     fun stop(context: Context) {
       running?.releaseRuntime()
       context.stopService(Intent(context, RemoteForegroundService::class.java))
+    }
+
+    /** Re-arm the next wake-up after the alarm receiver woke a frozen process. */
+    fun watchdog() {
+      running?.scheduleWatchdog()
     }
 
     fun setWorkspace(hostId: String, label: String) {

@@ -211,8 +211,8 @@ export interface AppState {
   trustDevice(device: RemoteDevice): Promise<boolean>
   forgetDevice(deviceId: string): Promise<boolean>
   renameDevice(deviceId: string, name: string): Promise<boolean>
-  connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean }): Promise<boolean>
-  reconnect(options?: { forceRelay?: boolean; restoreSession?: boolean }): Promise<boolean>
+  connectDevice(device: RemoteDevice, options?: { forceRelay?: boolean; quickFallback?: boolean }): Promise<boolean>
+  reconnect(options?: { forceRelay?: boolean; quickFallback?: boolean; restoreSession?: boolean }): Promise<boolean>
   disconnect(): Promise<void>
   openSession(session: RemoteSession, options?: { fillCompletedTurn?: boolean; recoveryAttempt?: number }): Promise<boolean>
   updateCodexGoal(sessionId: string, update: { objective: string } | { status: 'active' | 'paused' }): Promise<boolean>

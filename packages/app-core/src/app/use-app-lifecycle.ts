@@ -17,7 +17,13 @@ import { startBrowseTracking } from '../services/browse-tracking'
 import { connectionLog } from '../services/connection-log'
 import { ForegroundConnectionRecovery } from '../services/connection-recovery'
 import { useBotTeamStore } from '../state/bot-store'
-import { getConnectionGeneration, stopConnectionRecovery, useAppStore } from '../state/store'
+import {
+  getConnectionGeneration,
+  probeConnectionAfterNetworkChange,
+  setConnectionBackground,
+  stopConnectionRecovery,
+  useAppStore,
+} from '../state/store'
 import { selectKnownMember } from '../state/store-state'
 
 export function useSystemLocaleSync() {
@@ -195,6 +201,9 @@ export function useAppLifecycle({
     // has a short grace period, so leave recovery to the foreground probe.
     const syncRecovery = (background: boolean) => {
       connectionLog('app-state', { phase: background ? 'background' : 'foreground', generation: getConnectionGeneration() })
+      // Only Android keeps a bounded retry owner and a foreground service in
+      // the background; iOS suspends the JS runtime and recovers on return.
+      if (Platform.OS === 'android') setConnectionBackground(background)
       if (Platform.OS === 'ios') recovery.setActive(!background)
       else {
         recovery.setBackground(background)
@@ -259,7 +268,16 @@ export function useAppLifecycle({
       // reconnect here would bypass its delay and leave the first slot unused.
       const routeChanged = shouldProbeForNetworkRoute(previousRoute, nextRoute)
       recoveryRef.current?.setNetworkAvailable(true, routeChanged)
-      if (backgrounded.current || app.selectedDevice === undefined || app.reauthRequired) return
+      if (backgrounded.current) {
+        // A restored route can leave a locally open but silent carrier. Probe
+        // it now instead of waiting for the next 25s health schedule, and let
+        // the bounded retry owner redial if the carrier is really gone.
+        if (Platform.OS === 'android' && app.connection.phase === 'connected' && (interrupted || routeChanged)) {
+          void probeConnectionAfterNetworkChange()
+        }
+        return
+      }
+      if (app.selectedDevice === undefined || app.reauthRequired) return
       if (app.connection.phase === 'connected') {
         if (routeChanged) {
           // Coalesce route flaps. The encrypted round trip decides whether
