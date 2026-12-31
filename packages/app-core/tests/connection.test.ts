@@ -2,7 +2,7 @@ vi.mock('expo', () => ({ requireOptionalNativeModule: () => undefined }))
 import { runScenarios, scenarioName } from '../../../scripts/test-scenarios.mjs'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RemoteClientError } from '@ds-harness-remote/client-core'
-import { connectionLogEntries } from '../src/services/connection-log'
+import { connectionLogEntries, subscribeConnectionLog } from '../src/services/connection-log'
 import type { AdaptiveTransportOptions } from '@ds-harness-remote/webrtc'
 
 class FakeCore {
@@ -236,6 +236,45 @@ afterEach(async () => {
     await vi.advanceTimersByTimeAsync(1)
     expect(testState.promote).toHaveBeenCalledTimes(2)
     await connection.close()
+  })
+
+  it('shortens the periodic health budget in the background and restores it after foreground', async () => {
+    vi.useFakeTimers()
+    const connection = new AndroidRemoteConnection()
+    await connection.connect('https://server.example.com', identity, host, 'synthetic', () => undefined, { forceRelay: true })
+    const core = testState.cores[0]!
+    const rpc = vi.spyOn(core, 'rpc')
+      .mockRejectedValueOnce(Object.assign(new Error('timeout'), { code: 'RPC_TIMEOUT' }))
+      .mockResolvedValue({})
+    connection.setBackground(true)
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(rpc).toHaveBeenLastCalledWith('harness.transport.describe', {}, undefined, { timeoutMs: 5_000 })
+    connection.setBackground(false)
+    // The failed background probe's confirmation keeps the short budget, then
+    // a successful probe returns to the foreground schedule and budget.
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(rpc).toHaveBeenLastCalledWith('harness.transport.describe', {}, undefined, { timeoutMs: 5_000 })
+    await vi.advanceTimersByTimeAsync(25_000)
+    expect(rpc).toHaveBeenLastCalledWith('harness.transport.describe', {}, undefined, { timeoutMs: 15_000 })
+    await connection.close()
+    vi.useRealTimers()
+  })
+
+  it('retires a carrier that fails both checks after a network change', async () => {
+    await runScenarios(['healthy', 'silent'].map(outcome => ({ name: outcome, run: async () => {
+      const connection = new AndroidRemoteConnection()
+      const closed = vi.fn()
+      await connection.connect('https://server.example.com', identity, host, 'synthetic', () => undefined, { onClose: closed })
+      const core = testState.cores[0]!
+      vi.spyOn(core, 'rpc').mockImplementation(async () => {
+        if (outcome === 'silent') throw Object.assign(new Error('timeout'), { code: 'RPC_TIMEOUT' })
+        return {}
+      })
+      expect(await connection.probeAfterNetworkChange()).toBe(outcome === 'healthy')
+      expect(closed).toHaveBeenCalledTimes(outcome === 'silent' ? 1 : 0)
+      if (outcome === 'silent') expect(closed).toHaveBeenCalledWith({ retryable: true })
+      await connection.close()
+    } })), prepareScenario1)
   })
 
   it('retries only on healthy foreground Relay and supplements LAN probing with full ICE', async () => {
@@ -625,7 +664,8 @@ afterEach(async () => {
       vi.useFakeTimers()
       const connection = new AndroidRemoteConnection()
       const closed = vi.fn()
-      const start = connectionLogEntries().length
+      const lines: string[] = []
+      const unsubscribe = subscribeConnectionLog(line => lines.push(line))
       await connection.connect('https://server.example.com', identity, host, 'synthetic', () => undefined, { onClose: closed })
       const rpc = vi.spyOn(testState.cores[0]!, 'rpc').mockImplementation(async () => {
         if (outcome !== 'silent') testState.received++
@@ -634,11 +674,12 @@ afterEach(async () => {
         throw new RemoteClientError('RPC_TIMEOUT', 'private data')
       })
       await vi.advanceTimersByTimeAsync(30_000)
+      unsubscribe()
       const extended = outcome === 'one-way' || outcome === 'recovered'
       expect(rpc).toHaveBeenCalledTimes(extended ? 3 : 2)
       if (extended) expect(rpc.mock.calls[2]![3]).toEqual({ timeoutMs: 3_000 })
       expect(closed).toHaveBeenCalledTimes(outcome === 'recovered' ? 0 : 1)
-      const log = connectionLogEntries().slice(start).join()
+      const log = lines.join()
       expect(log.includes('authenticated-progress')).toBe(extended)
       expect(log).not.toContain('private data')
       await connection.close()

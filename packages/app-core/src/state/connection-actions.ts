@@ -123,6 +123,10 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         // Only the current recovery attempt may bypass automatic selection.
         const quickRelay = preference === 'auto' && options.forceRelay === true
         const forceRelay = preference === 'relay' || quickRelay
+        // Retry the last WebRTC-class path with a short negotiation budget so a
+        // silent route falls back to Relay quickly instead of waiting the full
+        // foreground timeout.
+        const quickFallback = preference === 'auto' && options.quickFallback === true && !forceRelay
         let localNetwork = false
         const preferredTransports: readonly PreferredTransport[] = forceRelay ? ['relay']
           : preference === 'turn' ? ['turn', 'relay'] : await resolveAutomaticPreferredTransports(() => { localNetwork = true })
@@ -137,6 +141,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
         if (generation !== runtime.connectionGeneration) return false
         connectionLog('route', {
           generation, lane: gatewayLane(config.baseUrl, gateway), gatewayCached, forceRelay,
+          quickFallback,
           reason: preference === 'relay' ? 'preference' : quickRelay ? 'recovery' : preference,
           durationMs: Date.now() - startedAt,
         }, { gateway })
@@ -165,6 +170,7 @@ export function createConnectionActions({ get, set, runtime }: SessionAccess): P
             fastLan,
             preferredTransports: [...preferredTransports],
             forceRelay,
+            ...(quickFallback ? { negotiateTimeoutMs: 3_000 } : {}),
             onFollowInterrupted: matches => {
               const selected = get().selectedSession
               if (generation !== runtime.connectionGeneration || !selected || !matches(selected.sessionId)

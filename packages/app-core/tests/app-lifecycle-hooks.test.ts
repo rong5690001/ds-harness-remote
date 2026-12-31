@@ -191,6 +191,8 @@ const mocks = vi.hoisted(() => {
     setNetworkAvailable: ReturnType<typeof vi.fn>; reconnect: () => Promise<boolean> }> = []
   const getConnectionGeneration = vi.fn(() => 1)
   const stopConnectionRecovery = vi.fn(async () => undefined)
+  const setConnectionBackground = vi.fn()
+  const probeConnectionAfterNetworkChange = vi.fn(async () => true)
   const hideSplashAsync = vi.fn(async () => undefined)
   const hydrateBrowseMemory = vi.fn(async () => undefined)
   const startBrowseTracking = vi.fn(() => vi.fn())
@@ -240,6 +242,8 @@ const mocks = vi.hoisted(() => {
     recoveryInstances,
     getConnectionGeneration,
     stopConnectionRecovery,
+    setConnectionBackground,
+    probeConnectionAfterNetworkChange,
     hideSplashAsync,
     hydrateBrowseMemory,
     startBrowseTracking,
@@ -347,6 +351,8 @@ vi.mock('../src/state/store', () => ({
   useAppStore: mocks.useAppStoreFn,
   getConnectionGeneration: mocks.getConnectionGeneration,
   stopConnectionRecovery: mocks.stopConnectionRecovery,
+  setConnectionBackground: mocks.setConnectionBackground,
+  probeConnectionAfterNetworkChange: mocks.probeConnectionAfterNetworkChange,
 }))
 
 vi.mock('../src/state/store-state', () => ({
@@ -461,6 +467,23 @@ describe('useAppLifecycle', () => {
     expect(mocks.recoveryInstances[0]!.setActive).toHaveBeenLastCalledWith(true)
     expect(mocks.appState.resumeConnection).not.toHaveBeenCalled()
     expect(mocks.appState.reconnect).not.toHaveBeenCalled()
+  })
+
+  it('shortens carrier probes in background and probes a restored route immediately', () => {
+    mocks.appState.selectedDevice = makeDevice()
+    mocks.appState.connection = { phase: 'connected', retryable: true }
+    hookHarness.flush(() => useAppLifecycle({
+      routeName: 'chat', reset: vi.fn(), hostSwitcherOpen: false, setHostSwitcherOpen: vi.fn(),
+      homeMenuOpen: false, setHomeMenuOpen: vi.fn(),
+    }))
+    for (const listener of mocks.appStateListeners) listener('background')
+    expect(mocks.setConnectionBackground).toHaveBeenLastCalledWith(true)
+    const notify = mocks.getNetInfoListener()!
+    notify({ type: 'none', isConnected: false })
+    notify({ type: 'wifi', isConnected: true })
+    expect(mocks.probeConnectionAfterNetworkChange).toHaveBeenCalledOnce()
+    for (const listener of mocks.appStateListeners) listener('active')
+    expect(mocks.setConnectionBackground).toHaveBeenLastCalledWith(false)
   })
 
   it('refreshes a stale offline snapshot after iOS suspension without redialing on duplicate events', () => {

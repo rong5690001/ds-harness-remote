@@ -36,6 +36,9 @@ export const selectCommandRunning = (state: AppState) =>
 export const supportsPushWake = () => runtime.connection.supportsPushWake?.() === true
 
 export const stopConnectionRecovery = () => runtime.connection.stopRecovery().catch(() => undefined)
+export const setConnectionBackground = (background: boolean) => runtime.connection.setBackground(background)
+export const probeConnectionAfterNetworkChange = () =>
+  runtime.connection.probeAfterNetworkChange().catch(() => false)
 
 export const useAppStore = create<AppState>((set, get) => ({
   ...createConnectionActions({ set, get, runtime }),

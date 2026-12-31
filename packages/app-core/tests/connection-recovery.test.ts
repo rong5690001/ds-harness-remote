@@ -7,7 +7,7 @@ type RecoveryState = ReturnType<ConstructorParameters<typeof ForegroundConnectio
 
 let state: RecoveryState
 let recovery: ForegroundConnectionRecovery
-let reconnect: ReturnType<typeof vi.fn<(options: { forceRelay?: boolean }) => Promise<boolean>>>
+let reconnect: ReturnType<typeof vi.fn<(options: { forceRelay?: boolean; quickFallback?: boolean }) => Promise<boolean>>>
 let exhausted: ReturnType<typeof vi.fn>
 
 function prepare() {
@@ -246,7 +246,7 @@ describe('foreground carrier recovery', () => {
     recovery.setBackground(false)
     await vi.advanceTimersByTimeAsync(0)
     expect(reconnect).toHaveBeenCalledTimes(4)
-    expect(reconnect.mock.calls.map(([options]) => options)).toEqual([{ forceRelay: true }, {}, {}, {}])
+    expect(reconnect.mock.calls.map(([options]) => options)).toEqual([{ quickFallback: true }, {}, {}, {}])
   })
 
   it('bounds retries and preserves explicit transport choices', async () => {
@@ -272,7 +272,7 @@ describe('foreground carrier recovery', () => {
       await vi.advanceTimersByTimeAsync(60_000)
       expect(reconnect).toHaveBeenCalledTimes(8)
       expect(reconnect.mock.calls.map(([options]) => options)).toEqual(
-        Array.from({ length: 8 }, (_, i) => preference === 'auto' && i === 0 ? { forceRelay: true } : {}),
+        Array.from({ length: 8 }, (_, i) => preference === 'auto' && i === 0 ? { quickFallback: true } : {}),
       )
     } })), prepare)
   })
@@ -437,5 +437,28 @@ describe('foreground carrier recovery', () => {
     } finally {
       random.mockRestore()
     }
+  })
+
+  it('retries the last WebRTC-class path with a short fallback budget instead of forcing Relay', async () => {
+    await runScenarios(
+      (['P2P', 'LAN', 'TURN', 'Relay'] as const).flatMap(mode =>
+        (['CONNECTION_FAILED', 'HOST_OFFLINE'] as const).map(errorCode => ({
+          name: `${mode}/${errorCode}`,
+          run: async () => {
+            state = { ...state, connection: { phase: 'connected', stats: { mode } } }
+            recovery.update()
+            state = {
+              ...state,
+              connection: { phase: 'offline', stats: { mode: 'Disconnected' }, errorCode },
+            }
+            recovery.update()
+            await vi.advanceTimersByTimeAsync(60_000)
+            expect(reconnect).toHaveBeenCalled()
+            const first = reconnect.mock.calls[0]![0]
+            if (errorCode === 'HOST_OFFLINE' || mode === 'Relay') expect(first).toEqual({})
+            else expect(first).toEqual({ quickFallback: true })
+          },
+        })),
+    ), prepare)
   })
 })

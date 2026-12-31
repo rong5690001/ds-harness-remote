@@ -77,6 +77,10 @@ const SUSPENDED_PROBE_TIMEOUT_MS = 2_000
 // A health timer delayed this far past its deadline means the JS runtime was
 // suspended; the carrier it guards cannot be trusted to have survived.
 const SUSPENDED_TIMER_GAP_MS = 10_000
+// In the background the OS may silence the radio at any moment. Retire a
+// carrier after a short failed probe (still confirmed by the next probe)
+// instead of spending the full foreground budget on a silent socket.
+const BACKGROUND_HEALTH_PROBE_TIMEOUT_MS = 5_000
 
 export type MuxFrameHandler = (frame: MuxStreamFrame) => void
 export type CloseHandler = (options?: { retryable: boolean; rediscoverGateway?: boolean; lastTransport?: 'lan' | 'p2p' | 'turn' | 'relay' }) => void
@@ -90,6 +94,8 @@ export interface AndroidConnectionOptions {
   onOpencodeArchived?: (sessionId: string) => void
   preferredTransports?: Array<'lan' | 'p2p' | 'turn' | 'relay'>
   forceRelay?: boolean
+  /** Overrides the automatic RTC negotiation budget (used for quick Relay fallback). */
+  negotiateTimeoutMs?: number
   refreshAccessToken?: () => Promise<string>
   fetchIceServers?: (connectionId: string) => Promise<RtcIceServer[]>
   /** Allow in-band upgrade after initial direct negotiation has fallen back to Relay. */
@@ -147,6 +153,7 @@ export class AndroidRemoteConnection {
   /** Consecutive failed health probes for the active core; reset per carrier and on success. */
   private healthCheckFailures = 0
   private healthSuccesses = 0
+  private background = false
 
   async configureHistory(compact: boolean): Promise<void> {
     if (this.core !== undefined && this.compactHistorySupported) {
@@ -221,11 +228,11 @@ export class AndroidRemoteConnection {
         : options.preferredTransports ?? ['lan', 'p2p', 'turn', 'relay'],
       // TURN-only attempts may need extra time for relay allocation and TCP
       // fallback. Keep automatic hole punching on its shorter mobile budget.
-      negotiateTimeoutMs: !options.forceRelay
+      negotiateTimeoutMs: options.negotiateTimeoutMs ?? (!options.forceRelay
         && options.preferredTransports?.includes('turn')
         && !options.preferredTransports.some(transport => transport === 'lan' || transport === 'p2p')
         ? 12_000
-        : 6_000,
+        : 6_000),
       iceServersTimeoutMs: 5_000,
       fetchIceServers: options.fetchIceServers,
       onConnectAccepted: () => advance('negotiation'),
@@ -791,6 +798,28 @@ export class AndroidRemoteConnection {
     return stats && this.memberRelayUpload ? { ...stats, memberRelayUpload: true } : stats
   }
 
+  /** Background state only shortens how long a silent carrier may hold a probe. */
+  setBackground(background: boolean): void {
+    this.background = background
+  }
+
+  /**
+   * A restored route gets one short encrypted check before the next periodic
+   * probe. A carrier that fails both checks is retired so recovery can redial
+   * instead of waiting for the 25s schedule and the full probe budget.
+   */
+  async probeAfterNetworkChange(): Promise<boolean> {
+    const core = this.core
+    if (core === undefined || !core.getStats().connected) return false
+    if (await this.checkHealth(2_000, { fresh: true })) return this.core === core
+    if (this.core !== core) return false
+    if (await this.checkHealth(2_000, { confirm: true })) return this.core === core
+    if (this.core !== core) return false
+    connectionLog('health-failed', { phase: 'closed', reason: 'network-change', timeoutMs: 2_000 })
+    await core.close().catch(() => undefined)
+    return false
+  }
+
   /** A locally open socket can be half-open after the OS suspends networking. */
   checkHealth(timeoutMs = HEALTH_PROBE_TIMEOUT_MS, options?: { confirm?: boolean; fresh?: boolean }): Promise<boolean> {
     const core = this.core
@@ -877,9 +906,10 @@ export class AndroidRemoteConnection {
       // suspended (Android screen-off freeze): the guarded socket is stale, so
       // confirm it with a short budget instead of two full relay deadlines.
       const lateMs = Math.max(0, Date.now() - dueAt)
+      const baseTimeoutMs = this.background ? BACKGROUND_HEALTH_PROBE_TIMEOUT_MS : timeoutMs
       const probeTimeoutMs = lateMs >= SUSPENDED_TIMER_GAP_MS
         ? SUSPENDED_PROBE_TIMEOUT_MS
-        : timeoutMs
+        : baseTimeoutMs
       const successes = this.healthSuccesses
       void this.checkHealth(probeTimeoutMs, { confirm: this.healthCheckFailures > 0 }).then(healthy => {
         if (this.core !== core) return
