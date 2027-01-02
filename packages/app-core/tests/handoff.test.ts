@@ -1102,10 +1102,18 @@ describe('session-actions handoff integration', () => {
         mode: 'draft',
       })
 
-      expect(result).toEqual({
+      // The created session opens immediately from the Host-issued id; the
+      // official catalog row (and its Host timestamp) is reconciled later.
+      expect(result).toMatchObject({
         ok: true,
         delivered: 'draft',
-        session: createdSession,
+        session: {
+          sessionId: createdSession.sessionId,
+          backend: 'harness',
+          running: false,
+          blank: true,
+          cwd: '/repo/new-app',
+        },
         workspace: registeredWorkspace,
       })
       expect(proxy.workspaceCreate).toHaveBeenCalledWith('/repo/new-app')
@@ -1206,7 +1214,12 @@ describe('session-actions handoff integration', () => {
         packet,
         mode: 'send',
       })
-      expect(harnessRes).toMatchObject({ ok: true, delivered: 'sent', session: harnessSess, workspace: harnessWs })
+      expect(harnessRes).toMatchObject({
+        ok: true,
+        delivered: 'sent',
+        session: { sessionId: harnessSess.sessionId, backend: 'harness', running: false, blank: true },
+        workspace: harnessWs,
+      })
       expect(proxy.sessionPrompt).toHaveBeenCalledWith(harnessSess.sessionId, expectedSlashPayload, expect.any(String), [], [], 'queue')
       const scope = browseScope(useAppStore.getState())
       expect(useBrowseMemory.getState().entries[browseKey(scope, harnessSess.sessionId)]?.handoff).toBeUndefined()
@@ -1354,10 +1367,10 @@ describe('session-actions handoff integration', () => {
         packet,
         mode: 'send',
       })
-      expect(rejectedRes).toEqual({
+      expect(rejectedRes).toMatchObject({
         ok: true,
         delivered: 'draft-fallback',
-        session: rejSession,
+        session: { sessionId: rejSession.sessionId, backend: 'harness', running: false, blank: true },
         workspace: harnessWs,
       })
       expect(sendSpy).toHaveBeenCalledWith(formatHandoffPayload(packet, 'Fallback on reject'))
@@ -1398,10 +1411,10 @@ describe('session-actions handoff integration', () => {
         mode: 'send',
       })
 
-      expect(res).toEqual({
+      expect(res).toMatchObject({
         ok: true,
         delivered: 'kept',
-        session: keptSession,
+        session: { sessionId: keptSession.sessionId, backend: 'harness', running: false, blank: true },
         workspace: harnessWs,
       })
       expect(proxy.sessionPrompt).toHaveBeenCalledTimes(1)

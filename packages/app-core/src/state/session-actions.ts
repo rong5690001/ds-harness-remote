@@ -337,32 +337,90 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
       const proxy = runtime.connection.requireProxy()
       const { sessionId } = await proxy.sessionCreate(targetWorkspaceId)
       if (generation !== runtime.connectionGeneration) return { ok: false }
+      let confirmedPermissions: Record<string, unknown> | undefined
       if (defaultPermission !== 'default') {
         await proxy.sessionSelectPermission(sessionId, defaultPermission)
         if (generation !== runtime.connectionGeneration) return { ok: false }
-      }
-      const sessions = await proxy.sessionList()
-      if (generation !== runtime.connectionGeneration) return { ok: false }
-      const created = sessions.find(session => session.sessionId === sessionId)
-      if (defaultPermission !== 'default') {
-        const permissions = created?.projections?.values?.permissions
-        if (typeof permissions !== 'object' || permissions === null || !('currentValue' in permissions) || permissions.currentValue !== defaultPermission) {
-          throw new Error(zhCN.settings.defaultPermissionNotConfirmed)
+        // One session projection read proves the permission on the Host.
+        // The full catalog scan is kept only for older Hosts that do not
+        // expose session/projections.
+        let projected: Record<string, unknown> | undefined
+        if (typeof proxy.sessionProjections === 'function') {
+          try {
+            projected = await proxy.sessionProjections(sessionId)
+          } catch {
+            projected = undefined
+          }
+          if (generation !== runtime.connectionGeneration) return { ok: false }
+        }
+        if (projected !== undefined) {
+          const permissions = record(projected.permissions)
+          if (permissions.currentValue !== defaultPermission) {
+            throw new Error(zhCN.settings.defaultPermissionNotConfirmed)
+          }
+          confirmedPermissions = permissions
+        } else {
+          const sessions = await proxy.sessionList()
+          if (generation !== runtime.connectionGeneration) return { ok: false }
+          const created = sessions.find(session => session.sessionId === sessionId)
+          const permissions = created?.projections?.values?.permissions
+          if (typeof permissions !== 'object' || permissions === null || !('currentValue' in permissions) || permissions.currentValue !== defaultPermission) {
+            throw new Error(zhCN.settings.defaultPermissionNotConfirmed)
+          }
+          set(currentState => ({
+            sessions: mergeHarnessActiveSessions(
+              currentState.sessions,
+              sessions,
+              currentState.archivedSessionIds ?? [],
+            ),
+            busyAction: undefined,
+            ...(workspace === undefined ? {} : {
+              workspaces: currentState.workspaces.map(item => item.workspaceId === workspace.workspaceId
+                ? { ...item, sessionIds: [sessionId, ...item.sessionIds.filter(id => id !== sessionId)] }
+                : item),
+            }),
+          }))
+          if (created === undefined) return { ok: false }
+          return await openOnSameHost(created)
         }
       }
-      set(currentState => ({
-        sessions: mergeHarnessActiveSessions(
-          currentState.sessions,
-          sessions,
-          currentState.archivedSessionIds ?? [],
-        ),
-        busyAction: undefined,
-        ...(workspace === undefined ? {} : {
-          workspaces: currentState.workspaces.map(item => item.workspaceId === workspace.workspaceId
-            ? { ...item, sessionIds: [sessionId, ...item.sessionIds.filter(id => id !== sessionId)] }
-            : item),
-        }),
-      }))
+      // Show and start the conversation from the id returned by session/create.
+      // Waiting for a full session/list scan put a catalog download, merge and
+      // re-render ahead of the first chat paint; the catalog is reconciled by
+      // the normal status/activity events and later refreshes instead.
+      const createdAt = Date.now()
+      set(currentState => {
+        const existing = currentState.sessions.find(item => item.sessionId === sessionId)
+        const optimistic: RemoteSession = {
+          ...existing,
+          sessionId,
+          backend: 'harness',
+          updatedAt: existing?.updatedAt ?? createdAt,
+          running: existing?.running === true,
+          blank: existing?.blank ?? true,
+          ...(existing?.cwd === undefined && workspace?.path !== undefined ? { cwd: workspace.path } : {}),
+          projections: {
+            ...existing?.projections,
+            values: {
+              ...existing?.projections?.values,
+              // Without an explicit default preset the conversation starts on
+              // the Host's default; the follow snapshot replaces this with the
+              // authoritative value as soon as it arrives.
+              permissions: confirmedPermissions ?? { currentValue: defaultPermission },
+            },
+          },
+        }
+        return {
+          sessions: [optimistic, ...currentState.sessions.filter(item => item.sessionId !== sessionId)],
+          busyAction: undefined,
+          ...(workspace === undefined ? {} : {
+            workspaces: currentState.workspaces.map(item => item.workspaceId === workspace.workspaceId
+              ? { ...item, sessionIds: [sessionId, ...item.sessionIds.filter(id => id !== sessionId)] }
+              : item),
+          }),
+        }
+      })
+      const created = get().sessions.find(item => item.sessionId === sessionId)
       if (created === undefined) return { ok: false }
       return await openOnSameHost(created)
     } catch (error) {
@@ -749,7 +807,16 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
           },
       }))
       const load = async () => {
-        await runtime.connection.configureHistory(compact)
+        const configuring = runtime.connection.configureHistory(compact)
+        // A brand-new blank conversation has no stored history whose
+        // presentation depends on the Host history mode. Do not hold its first
+        // paint on that extra round trip: the request still runs, and every
+        // session with rows (and every reopen) waits for it as before.
+        if (session.blank === true && !session.running && (get().messages[session.sessionId]?.length ?? 0) === 0) {
+          void configuring.catch(() => undefined)
+        } else {
+          await configuring
+        }
         if (!current()) return
         if (session.backend === 'codex') {
           void runtime.closeActiveCodexStream()
@@ -1257,7 +1324,11 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
         // Install the baseline synchronously on return from sessionHistory.
         // Waiting for feedback here lets live deltas append to the old attempt.
         let ratings: AppState['feedbackBySession'][string] | undefined
-        const feedback = proxy.messageFeedbackList(id).then(rows => {
+        // A blank, idle conversation with no cached rows has nothing to rate.
+        // Do not spend another round trip (and keep the composer gated on it)
+        // before a brand-new chat can be used.
+        const hasRowsToRate = session.blank !== true || session.running || (atRead?.length ?? 0) > 0
+        const feedback = !hasRowsToRate ? undefined : proxy.messageFeedbackList(id).then(rows => {
           ratings = new Map(rows.map(row => [row.messageId, row.rating]))
         }).catch(() => undefined)
         let history
@@ -1344,10 +1415,10 @@ export function createSessionActions({ get, set, runtime }: SessionAccess): Pick
               ? state.messages
               : { ...state.messages, [session.sessionId]: nextList },
             ...pageState(history.hasMore, history.compactOldestSeq ?? oldestSeq(history.events), items),
-            busyAction: ratings === undefined ? state.busyAction : undefined,
+            busyAction: ratings === undefined && feedback !== undefined ? state.busyAction : undefined,
           }
         })
-        if (ratings === undefined) {
+        if (feedback !== undefined && ratings === undefined) {
           await feedback
           if (!current()) return
           set(state => {

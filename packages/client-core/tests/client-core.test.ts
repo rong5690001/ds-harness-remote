@@ -1460,6 +1460,27 @@ describe('HarnessAlphaClient', () => {
     await client.close()
   })
 
+  it('reads one session projection block through session/projections without listing the catalog', async () => {
+    const core = new ScriptedCore()
+    const rpc = vi.spyOn(core, 'rpc').mockResolvedValueOnce({
+      ok: true,
+      value: { kind: 'sequenced', asOfSeq: 4, values: { permissions: { currentValue: 'danger-full-access' } } },
+    })
+    const client = new HarnessAlphaClient(core as unknown as RemoteClientCore)
+    await expect(client.sessionProjections('sess-1')).resolves.toEqual({ permissions: { currentValue: 'danger-full-access' } })
+    expect(rpc.mock.calls.map(([method, params]) => [method, params])).toEqual([
+      ['harness.remote.call', { endpoint: 'session/projections', payload: { args: { request: { sessionId: 'sess-1' } } } }],
+    ])
+    await expect(client.sessionProjections('   ')).rejects.toSatisfy(
+      (err: unknown) => err instanceof RemoteGatewayError && err.code === 'INVALID_MESSAGE',
+    )
+    rpc.mockResolvedValueOnce({ ok: true, value: { values: null } })
+    await expect(client.sessionProjections('sess-1')).rejects.toSatisfy(
+      (err: unknown) => err instanceof RemoteGatewayError && err.code === 'INVALID_MESSAGE',
+    )
+    await client.close()
+  })
+
   it('sets schedule activity through the official edit request and rejects conflicts', async () => {
     const core = new ScriptedCore()
     const updatedAt = '2026-10-29T08:00:00.000Z'

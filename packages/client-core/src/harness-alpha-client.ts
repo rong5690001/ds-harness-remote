@@ -523,6 +523,20 @@ export class HarnessAlphaClient {
     return result
   }
 
+  /**
+   * Read one session's current projections (including the Host-confirmed
+   * permission preset) without fetching the whole session catalog.
+   */
+  async sessionProjections(sessionId: string): Promise<Record<string, unknown>> {
+    const normalized = sessionId.trim()
+    if (normalized.length === 0) throw new RemoteGatewayError('INVALID_MESSAGE', 'A session id is required to read session projections.')
+    const result = await this.callValue<{ values?: unknown }>('session/projections', { request: { sessionId: normalized } })
+    if (!isRecord(result) || !isRecord(result.values)) {
+      throw new RemoteGatewayError('INVALID_MESSAGE', 'The Host returned invalid session projections.')
+    }
+    return result.values
+  }
+
   async messageFeedbackList(sessionId: string): Promise<Array<{ messageId: string; rating: 'positive' | 'negative'; version: string }>> {
     const result = await this.callValue<{ items: Array<{ messageId: string; rating: 'positive' | 'negative'; version: string }> }>('messageFeedback/list', { request: { sessionId } })
     if (!Array.isArray(result?.items) || result.items.some(item => typeof item?.messageId !== 'string' || typeof item.version !== 'string' || (item.rating !== 'positive' && item.rating !== 'negative'))) throw new RemoteGatewayError('INVALID_MESSAGE', 'Invalid feedback list.')
